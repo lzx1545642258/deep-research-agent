@@ -189,12 +189,16 @@ async def download_file(path: str):
         output_abs = output_dir.resolve()
 
         if not abs_path.is_relative_to(output_abs):
-            return {"error": "拒绝访问: 只能下载输出目录下的文件"}
+            raise HTTPException(
+                status_code=403, detail="拒绝访问: 只能下载输出目录下的文件"
+            )
+    except HTTPException:
+        raise
     except Exception:
-        return {"error": "无效的路径参数"}
+        raise HTTPException(status_code=400, detail="无效的路径参数")
 
     if not abs_path.exists():
-        return {"error": "文件不存在"}
+        raise HTTPException(status_code=404, detail="文件不存在")
 
     # FileResponse 会以流式响应返回文件内容，并让浏览器使用原文件名下载
     return FileResponse(abs_path, filename=abs_path.name)
@@ -222,14 +226,18 @@ async def list_files(path: str):
 
         if not abs_path.is_relative_to(output_abs):
             print(f"[ERROR] 拒绝访问: {abs_path} 不在 {output_abs} 目录下")
-            return {"error": "拒绝访问: 只能访问输出目录下的文件"}
+            raise HTTPException(
+                status_code=403, detail="拒绝访问: 只能访问输出目录下的文件"
+            )
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"[ERROR] 路径解析失败: {e}")
-        return {"error": f"路径无效: {e}"}
+        raise HTTPException(status_code=400, detail=f"路径无效: {e}")
 
     if not abs_path.exists():
-        return {"error": "目录不存在"}
+        raise HTTPException(status_code=404, detail="目录不存在")
 
     files = []
     try:
@@ -249,7 +257,7 @@ async def list_files(path: str):
 
     except Exception as e:
         print(f"[ERROR] 遍历文件失败: {e}")
-        return {"error": str(e)}
+        raise HTTPException(status_code=500, detail=f"遍历文件失败: {e}")
 
     # 最新生成的文件排在前面，方便用户优先看到本次任务产物
     files.sort(key=lambda x: x.get("mtime", 0), reverse=True)
