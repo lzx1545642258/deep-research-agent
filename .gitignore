@@ -58,3 +58,6 @@ testem.log
 # System Files
 .DS_Store
 Thumbs.db
+
+# generated reports
+/app/output

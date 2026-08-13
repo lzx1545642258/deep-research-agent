@@ -21,3 +21,15 @@ def load_yaml(file_path: Path) -> dict[str, Any]:
     with open(file_path, "r", encoding="utf-8") as f:
         # safe_load 只按数据解析 YAML，避免 yaml.load 可能触发的对象构造风险
         return yaml.safe_load(f)
+
+# 当前文件位于 app/agent/prompts.py，parents[1] 即 app 目录
+app_root_path = Path(__file__).parents[1]
+yaml_file_path = app_root_path / "prompt" / "prompts.yml"
+
+prompt_yaml_content = load_yaml(yaml_file_path)
+
+# 主智能体提示词配置
+main_agent_content = prompt_yaml_content["main_agent"]
+
+# 子智能体配置集合，包含 name、description 和 system_prompt
+sub_agents_content = prompt_yaml_content["sub_agents"]
