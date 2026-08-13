@@ -61,3 +61,5 @@ Thumbs.db
 
 # generated reports
 /app/output
+# uploaded files staging
+/app/updated
