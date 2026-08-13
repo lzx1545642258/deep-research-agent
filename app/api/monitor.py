@@ -126,6 +126,10 @@ class ToolMonitor:
         """报告任务最终结果"""
         self._emit("task_result", "任务执行完成", {"result": result})
 
+    def report_task_cancelled(self) -> None:
+        """报告任务已被用户取消"""
+        self._emit("task_cancelled", "任务已取消")
+
     def report_session_dir(self, path: str) -> None:
         """报告当前任务工作目录"""
         self._emit("session_created", f"工作目录已创建: {path}", {"path": path})
