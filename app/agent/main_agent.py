@@ -46,7 +46,7 @@ main_agent = create_deep_agent(
 project_root_path = Path(__file__).parents[1].resolve()
 
 
-async def run_deep_agent(task_query, session_id):
+async def run_deep_agent(task_query, session_id, collect_trace: bool = False):
     """
     异步流式执行主智能体
 
@@ -54,8 +54,14 @@ async def run_deep_agent(task_query, session_id):
     复制上传文件、写入 ContextVar，并在流式执行过程中把关键事件上报给前端。
     :param task_query: 前端提交的原始任务问题
     :param session_id: 当前任务 ID，同时用于 thread_id、输出目录和 WebSocket 定向推送
+    :param collect_trace: 是否收集执行轨迹（供评测脚本 L2/L3 读取工具调用序列）；
+                          为 True 时返回 (最终结果, 轨迹列表)，否则仅返回最终结果
     """
     print(f"[MainAgent] 开始执行会话，session_id={session_id}")
+
+    # 评测场景下开启轨迹收集（按 thread_id 隔离，串行评测不串台）
+    if collect_trace:
+        monitor.start_trace(session_id)
 
     # 每个会话独立使用 output/session_{session_id}，避免不同用户的产物互相覆盖
     session_dir = project_root_path / "output" / f"session_{session_id}"
@@ -155,6 +161,10 @@ async def run_deep_agent(task_query, session_id):
     finally:
         # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录或 thread_id
         reset_session_context(session_dir_token, session_id_token)
+
+    if collect_trace:
+        trace = monitor.stop_trace(session_id)
+        return final_result, trace
 
     return final_result
 

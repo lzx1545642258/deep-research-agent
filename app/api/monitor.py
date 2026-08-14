@@ -29,11 +29,23 @@ class ToolMonitor:
         if cls._instance is None:
             cls._instance = super(ToolMonitor, cls).__new__(cls)
             cls._instance.websocket_manager = None
+            cls._instance._trace_events: dict[str, list[dict[str, Any]]] = {}
         return cls._instance
 
     def set_websocket_manager(self, manager: "ConnectionManager") -> None:
         """绑定 FastAPI WebSocket 连接管理器"""
         self.websocket_manager = manager
+
+    # ------------------------------------------------------------------
+    # 轨迹收集：供评测脚本（L2/L3）可编程地读取工具调用序列
+    # ------------------------------------------------------------------
+    def start_trace(self, thread_id: str) -> None:
+        """开始收集指定会话的事件轨迹（清空旧记录）。"""
+        self._trace_events[thread_id] = []
+
+    def stop_trace(self, thread_id: str) -> list[dict[str, Any]]:
+        """停止收集并返回该会话的事件轨迹；若未开始则返回空列表。"""
+        return self._trace_events.pop(thread_id, [])
 
     def _emit(
         self,
@@ -55,6 +67,14 @@ class ToolMonitor:
             "data": data or {},
             "timestamp": datetime.datetime.now().isoformat(),
         }
+
+        # 轨迹收集：若当前 thread_id 处于收集状态，则记录事件
+        try:
+            thread_id = get_thread_context()
+        except Exception:
+            thread_id = None
+        if thread_id and thread_id in self._trace_events:
+            self._trace_events[thread_id].append(payload)
 
         if self.websocket_manager:
             try:
