@@ -8,9 +8,9 @@
 | 层 | 评什么 | 是否用 LLM | 数据量 | 入口 |
 |----|--------|-----------|--------|------|
 | **L1** 工具单元测试 | 工具函数正确性 + 安全性（路径穿越/SQL 注入） | ❌ 否 | 14 用例 | `test_tools.py` |
-| **L2** 工具调用正确性 | 子智能体是否用对工具、路由到正确助手 | ❌ 轨迹断言 | 11 条 DB 用例 | `test_tool_usage.py` |
-| **L3** 编排/路由 | 主智能体是否正确分派子智能体 | ❌ 轨迹断言 | 5 条路由用例 | `test_orchestration.py` |
-| **L4** 端到端质量 | 最终答案事实正确性/忠实度 | ✅ LLM-judge | 12 条 DB 题库 | `run_agent_eval.py` |
+| **L2** 工具调用正确性 | 子智能体是否用对工具、路由到正确助手 | ❌ 轨迹断言 | 16 条（DB 11 + 网络 2 + RAGFlow 2 + DB 1） | `test_tool_usage.py` |
+| **L3** 编排/路由 | 主智能体是否正确分派子智能体 | ❌ 轨迹断言 | 10 条（DB/网络/RAGFlow/混合） | `test_orchestration.py` |
+| **L4** 端到端质量 | 最终答案/报告质量 | ✅ LLM-judge | 19 条（DB 12 + 网络 3 + RAGFlow 2 + 报告 2） | `run_agent_eval.py` |
 
 ## 目录结构
 
@@ -22,7 +22,9 @@ evaluation/
 ├── run_agent_eval.py         # L4 真实 agent 评测（真跑 + 裁判打分）
 ├── datasets/
 │   ├── db_cases.py           # DB 确定性用例（12 条，golden 离线可算）
-│   └── orchestration_cases.py# 路由用例（5 条，标注 expected_subagent）
+│   ├── tool_usage_cases.py   # 网络/RAGFlow 工具链用例（5 条）
+│   ├── generative_cases.py   # 网络/RAGFlow/报告生成题（7 条）
+│   └── orchestration_cases.py# 路由用例（10 条，标注 expected_subagent）
 ├── test_tools.py             # L1 工具单测
 ├── test_tool_usage.py        # L2 工具调用正确性
 ├── test_orchestration.py     # L3 编排/路由
