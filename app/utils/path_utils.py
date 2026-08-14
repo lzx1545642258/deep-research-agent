@@ -45,7 +45,7 @@ def resolve_path(filename: str, session_dir: Optional[str] = None) -> str:
     if path.is_absolute() or (os.name == "nt" and is_unix_abs):
         # Windows 下 "/xxx" 没有盘符，按会话目录内的相对路径处理
         if os.name == "nt" and is_unix_abs and not path.drive:
-            full_path = session_path / path_str.lstrip("/")
+            full_path = (session_path / path_str.lstrip("/")).resolve()
         else:
             full_path = path.resolve()
 
@@ -55,8 +55,9 @@ def resolve_path(filename: str, session_dir: Optional[str] = None) -> str:
         except Exception:
             pass
 
-        # 真实绝对路径且不在 session_dir 中时保持原样，避免误改外部资源路径
-        return str(full_path)
+        # 安全加固：绝对路径若不在 session_dir 内（越界），强制收敛回会话目录，
+        # 仅保留其文件名，禁止读写 session_dir 之外的任意路径。
+        return str(session_path / full_path.name)
 
     parts = path.parts
 
@@ -67,7 +68,13 @@ def resolve_path(filename: str, session_dir: Optional[str] = None) -> str:
     if parts and parts[0] == "output":
         return str(session_path / path.name)
 
-    return str(session_path / path)
+    # 安全加固：相对路径拼接后必须仍落在 session_dir 内；
+    # 若含 ../ 穿越到会话目录之外，收敛回 session_dir 并仅保留文件名。
+    candidate = (session_path / path).resolve()
+    if session_path in candidate.parents or candidate == session_path:
+        return str(candidate)
+
+    return str(session_path / path.name)
 
 
 def _fix_nested_session_path(

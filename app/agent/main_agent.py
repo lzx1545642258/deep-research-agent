@@ -108,6 +108,9 @@ async def run_deep_agent(task_query, session_id):
     4. 若存在上传文件，请先分析内容
     """
 
+    # 捕获本轮任务最终结果文本，作为返回值供评测脚本/调用方直接使用
+    final_result = None
+
     try:
         # astream 会持续产出模型节点、工具节点和子智能体节点的状态片段
         async for chunk in main_agent.astream(
@@ -140,6 +143,7 @@ async def run_deep_agent(task_query, session_id):
                             print(
                                 f"主智能体执行结果，最终结果：{last_msg.content[:100]}"
                             )
+                            final_result = last_msg.content
                             monitor.report_task_result(last_msg.content)
 
     except asyncio.CancelledError:
@@ -151,6 +155,8 @@ async def run_deep_agent(task_query, session_id):
     finally:
         # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录或 thread_id
         reset_session_context(session_dir_token, session_id_token)
+
+    return final_result
 
 
 if __name__ == "__main__":

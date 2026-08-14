@@ -7,6 +7,7 @@ execute_sql_query 用于在确认结构后执行自定义查询。
 """
 
 import os
+import re
 
 from dotenv import load_dotenv
 from langchain_core.tools import tool
@@ -15,6 +16,52 @@ from mysql.connector import Error, connect
 from app.api.monitor import monitor
 
 load_dotenv()
+
+
+# 只读 SQL 白名单：仅放行查询类语句，禁止任何写操作与危险 DDL/DCL
+_ALLOWED_SQL_KEYWORDS = ("SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN")
+# 危险关键字：命中即拒绝执行，防止删库、改数据、提权等注入
+_BLOCKED_SQL_KEYWORDS = (
+    "DROP", "DELETE", "UPDATE", "INSERT", "REPLACE",
+    "ALTER", "CREATE", "TRUNCATE", "RENAME", "GRANT", "REVOKE",
+    "SET", "CALL", "LOAD", "INTO", "OUTFILE", "DUMPFILE", "EXECUTE",
+)
+
+
+def _validate_read_only_sql(query: str) -> str:
+    """
+    校验 SQL 语句是否为「只读查询」，并返回规范化后的错误提示（通过时返回空串）。
+
+    规则：
+    1. 去除前后空白与注释，取首个关键字；
+    2. 首关键字必须在允许列表内；
+    3. 语句中子句不得包含写操作/危险关键字（防止 SELECT ... INTO OUTFILE 这类绕过）。
+    """
+    if not query or not query.strip():
+        return "SQL 语句为空"
+
+    # 去掉注释与首尾空白，便于提取首关键字
+    cleaned = re.sub(r"/\*.*?\*/", " ", query, flags=re.DOTALL)
+    cleaned = re.sub(r"--[^\n]*", " ", cleaned)
+    cleaned = cleaned.strip().rstrip(";").strip()
+    if not cleaned:
+        return "SQL 语句为空"
+
+    upper = cleaned.upper()
+    first_keyword = upper.split(maxsplit=1)[0]
+
+    if first_keyword not in _ALLOWED_SQL_KEYWORDS:
+        return (
+            f"仅允许只读查询语句，拒绝执行以 {first_keyword} 开头的语句"
+        )
+
+    # 逐词检测危险关键字（允许作为字符串字面量时也可能误伤，故用词边界整体判断）
+    tokens = re.findall(r"[A-Za-z_]+", upper)
+    for tok in tokens:
+        if tok in _BLOCKED_SQL_KEYWORDS:
+            return f"检测到危险关键字 {tok}，仅允许只读查询"
+
+    return ""
 
 
 # 集中读取数据库配置，后续三个工具都复用这份连接参数
@@ -181,6 +228,11 @@ def execute_sql_query(query) -> str:
     monitor.report_tool(
         tool_name="数据库表数据查询工具：execute_sql_query", args={"query": query}
     )
+
+    # 安全加固：只读白名单校验，禁止写操作与危险 DDL/DCL
+    validation_error = _validate_read_only_sql(query)
+    if validation_error:
+        return validation_error
 
     # 获取数据库参数
     config = get_db_config()
