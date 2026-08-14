@@ -40,6 +40,46 @@
 <!-- TODO: 替换为架构图（PNG，建议宽度约 1200px） -->
 ![系统架构图](docs/images/architecture.png)
 
+### 各层职责
+
+**① 前端（React + Vite）**
+
+- 对话界面：多会话并发，每个会话独立任务状态与 WebSocket 连接
+- 实时进度：通过 WebSocket 接收子智能体调用、工具执行、任务结果等事件
+- 产物浏览：展示并下载 agent 生成的 Markdown / PDF 报告
+
+**② 后端接口层（FastAPI）**
+
+HTTP 接口只做轻量调度，收到任务后立即返回 `thread_id`，真实执行放入后台 `asyncio.Task`：
+
+| 接口 | 作用 |
+|------|------|
+| `POST /api/task` | 启动一次调研任务（返回 thread_id） |
+| `POST /api/task/{id}/cancel` | 取消指定会话的任务 |
+| `POST /api/upload` | 上传附件（按会话隔离保存） |
+| `GET /api/files` | 列出产物目录文件 |
+| `GET /api/download` | 下载产物文件 |
+| `WS /ws/{thread_id}` | WebSocket 实时推送进度事件 |
+
+**③ 主智能体（DeepAgent）**
+
+作为「研究负责人」，负责：理解任务 → 规划步骤 → 调度合适的子智能体 → 汇总结果 → 生成报告。
+每个任务用独立的 `thread_id` + 会话目录，`checkpointer` 保存会话记忆；内存型记忆（`InMemorySaver`）。
+
+**④ 三个专家助手**
+
+| 子智能体 | 负责 | 工具 |
+|---------|------|------|
+| 网络搜索助手 | 互联网公开信息 | `internet_search`（Tavily） |
+| 数据库查询助手 | 企业业务数据库 | `list_sql_tables` / `get_table_data` / `execute_sql_query` |
+| RAGFlow 助手 | 企业非结构化文档 | `get_assistant_list` / `create_ask_delete` |
+
+### 关键设计
+
+- **执行与接口解耦**：HTTP 接口立即返回，真实执行在后台协程中，进度通过 `monitor` 经 WebSocket 推送（见 `app/api/monitor.py`）。
+- **会话隔离**：`ContextVar` 在任务开始时写入会话目录/thread_id，结束时清理，避免并发任务串线。
+- **产物隔离**：每个会话独立工作目录 `app/output/session_{thread_id}/`，互不覆盖。
+
 ## 🛠️ 技术栈
 
 | 层 | 技术 |
@@ -157,8 +197,8 @@ deep-research-agent/
 ## 🔬 评测体系（Agent Eval）
 
 多智能体系统输出不确定、可能说谎（幻觉）、可能走错路径，无法靠传统断言验证。因此本项目基于
-**DeepEval** 搭建了一套**四层评测体系**，从「工具是否安全」到「最终答案是否可信」逐层把关。
-全量 **59 项评测用例**，详见 [`evaluation/README.md`](evaluation/README.md)。
+**DeepEval** 搭建了一套**四层评测体系**，从「工具是否安全」到「最终答案是否可信」逐层把关，
+全量 **59 项评测用例**。
 
 ### 为什么要分四层
 
@@ -225,6 +265,28 @@ deep-research-agent/
 
 > 评测依赖需先安装：`uv pip install deepeval pytest`
 > 裁判模型使用独立的 `JUDGE_*` 配置（见「配置」章节），与业务模型解耦。
+
+### 指标选型经验
+
+| 指标 | 用途 | 适用场景 |
+|------|------|---------|
+| `FaithfulnessMetric` | 判断答案是否忠于检索上下文（抓无依据声明） | 整段声明是否凭空编造 |
+| `GEval`（自定义） | 按自定义 rubric 判分（锚定 golden 答案） | 精确到数字/事实的正确性 |
+| `AnswerRelevancyMetric` | 判断答案是否切题 | 网络类开放题 |
+
+> ⚠️ 经验提示：`FaithfulnessMetric` 分数粒度较粗（0 / 0.5 / 1 档），对「单个数字
+> 错误」通常落在 0.5 中间档；**精确抓数字幻觉请用 `GEval` 并锚定 `expected_output`**。
+
+### 用例语义约定
+
+- **正向用例**（正确回答）：用 `assert_test(...)`，期望分数 >= 阈值，失败 = agent 有问题。
+- **反向用例**（幻觉回答）：用 `metric.measure(...)` + 断言 `score <= 阈值`，目的是验证「评判器能识别错误」，而不是验证 agent 答对。
+
+### 轨迹收集约定（L2/L3 依赖）
+
+- `run_deep_agent(..., collect_trace=True)` 返回 `(最终结果, 轨迹列表)`。
+- 轨迹是 monitor 事件的列表，每项含 `event`（`tool_start` / `assistant_call` / ...）、`message`、`data`、`timestamp`。
+- `trace_parser.py` 负责把轨迹转成结构化序列，供评测断言使用。
 
 ---
 
