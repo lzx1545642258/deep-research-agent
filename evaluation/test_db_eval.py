@@ -18,7 +18,26 @@ from deepeval.test_case import LLMTestCase, SingleTurnParams
 from deepeval.metrics import FaithfulnessMetric, GEval
 
 from evaluation.judge import judge_model
-from evaluation.datasets.db_cases import DB_CASES
+
+
+# 离线演示用样例：手写 actual_output，用于验证「裁判能力」本身（不跑真实 agent）。
+# 真实评测请用 run_agent_eval.py（真跑 run_deep_agent 拿输出）。
+_DEMO_CASES = [
+    {
+        "id": "demo-correct",
+        "query": "布洛芬缓释胶囊的总库存量是多少？",
+        "context": "布洛芬缓释胶囊在 inventory 表共 3 个批次：2000 + 15000 + 30000 = 47000 盒。",
+        "actual_output": "布洛芬缓释胶囊的总库存量是 47000 盒。",
+        "golden_fact": "47000",
+    },
+    {
+        "id": "demo-hallucination",
+        "query": "布洛芬缓释胶囊的总库存量是多少？",
+        "context": "布洛芬缓释胶囊在 inventory 表共 3 个批次：2000 + 15000 + 30000 = 47000 盒。",
+        "actual_output": "布洛芬缓释胶囊的总库存量是 99999 盒，且近期销售增长很快。",
+        "golden_fact": "47000",
+    },
+]
 
 
 # GEval：事实正确性（锚定 golden_fact，判断答案数字是否与正确答案一致）
@@ -47,7 +66,7 @@ factual_correctness = GEval(
 
 
 def _make_case(item: dict) -> LLMTestCase:
-    """把数据集条目转成 DeepEval 的 LLMTestCase。"""
+    """把演示样例转成 DeepEval 的 LLMTestCase。"""
     return LLMTestCase(
         input=item["query"],
         actual_output=item["actual_output"],
@@ -59,7 +78,7 @@ def _make_case(item: dict) -> LLMTestCase:
 
 @pytest.mark.parametrize(
     "item",
-    [c for c in DB_CASES if c["id"] == "db-002-buprofen-stock-hallucination"],
+    [c for c in _DEMO_CASES if c["id"] == "demo-hallucination"],
     ids=lambda c: c["id"],
 )
 def test_faithfulness_catches_hallucination(item):
@@ -80,7 +99,7 @@ def test_faithfulness_catches_hallucination(item):
 
 
 # 正向用例：回答正确的条目，事实正确性应达到阈值
-_CORRECT_CASES = [c for c in DB_CASES if c["id"] != "db-002-buprofen-stock-hallucination"]
+_CORRECT_CASES = [c for c in _DEMO_CASES if c["id"] != "demo-hallucination"]
 
 
 @pytest.mark.parametrize(
@@ -95,7 +114,7 @@ def test_factual_correctness(item):
 
 @pytest.mark.parametrize(
     "item",
-    [c for c in DB_CASES if c["id"] == "db-002-buprofen-stock-hallucination"],
+    [c for c in _DEMO_CASES if c["id"] == "demo-hallucination"],
     ids=lambda c: c["id"],
 )
 def test_geval_catches_hallucination(item):
