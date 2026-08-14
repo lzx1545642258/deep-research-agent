@@ -115,22 +115,23 @@ DB_CASES = [
     # ---------- 复合条件 ----------
     {
         "id": "db-011-diabetes-drug-count",
-        "query": "糖尿病治疗领域的药品一共有几种？",
+        "query": "治疗领域字段（therapeutic_area）精确等于「糖尿病」的药品一共有几种？",
         "context": (
             "drugs 中 therapeutic_area='糖尿病' 的药品有 5 种："
             "二甲双胍、格列美脲、达格列净、甘精胰岛素、阿卡波糖。"
         ),
         "golden_fact": "5",
-        "note": "治疗领域精确匹配 COUNT",
+        "note": "治疗领域精确匹配 COUNT（明确口径）",
     },
     {
         "id": "db-012-cardiovascular-drug-count",
-        "query": "心血管治疗领域的药品一共有几种？",
+        "query": "治疗领域字段（therapeutic_area）精确等于「心血管」的药品一共有几种？",
         "context": (
-            "drugs 中 therapeutic_area='心血管' 的药品有 6 种。"
+            "drugs 中 therapeutic_area 精确等于「心血管」的药品有 6 种："
+            "阿托伐他汀、阿司匹林、氯吡格雷、瑞舒伐他汀、美托洛尔、依折麦布。"
         ),
         "golden_fact": "6",
-        "note": "治疗领域精确匹配 COUNT",
+        "note": "治疗领域精确匹配 COUNT（明确口径，避免广义「心血管含高血压」歧义）",
     },
     # ---------- 幻觉演示用例（用于验证裁判抓错）----------
     {
