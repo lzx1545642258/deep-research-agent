@@ -1,8 +1,15 @@
+<div align="center">
+
+<!-- TODO: 替换为项目 logo（建议尺寸 ~200x200，PNG 透明背景） -->
+![Deep Research Agent Logo](docs/images/logo.png)
+
 # Deep Research Agent · 深度调研助手
 
 一个基于 **DeepAgents** 的对话式多智能体研究系统，用于金融医药电商领域的深度调研：
 融合**网络搜索、MySQL 业务数据库、RAGFlow 企业知识库**三类信息源，由主智能体统一调度，
 最终产出调研报告（Markdown / PDF）。
+
+</div>
 
 > 前端为 React 对话界面，后端为 FastAPI + DeepAgents 多智能体编排，并配套一套完整的分层评测体系。
 
@@ -21,24 +28,17 @@
 
 ---
 
+## 📸 界面预览
+
+<!-- TODO: 替换为真实体验的界面截图（建议尺寸 ~1200x700，PNG） -->
+![深研多智能体真实体验界面](docs/images/screenshot.png)
+
+---
+
 ## 🏗️ 架构
 
-```
-┌──────────────┐     HTTP + WebSocket     ┌─────────────────────────────┐
-│   前端 React  │ ◄──────────────────────► │   后端 FastAPI (app/api)    │
-│  (frontend/)  │                          │  Task / Upload / WS 接口    │
-└──────────────┘                          └──────────┬──────────────────┘
-                                                      │ 调度
-                                           ┌──────────▼──────────────────┐
-                                           │  主智能体 (DeepAgent)        │
-                                           │  app/agent/main_agent.py    │
-                                           └──┬─────────┬─────────┬──────┘
-                                              │         │         │
-                                     ┌────────▼──┐ ┌────▼────┐ ┌──▼───────┐
-                                     │ 网络搜索   │ │ 数据库  │ │ RAGFlow  │
-                                     │ (Tavily)   │ │ (MySQL) │ │ 知识库   │
-                                     └───────────┘ └─────────┘ └──────────┘
-```
+<!-- TODO: 替换为架构图（PNG，建议宽度约 1200px） -->
+![系统架构图](docs/images/architecture.png)
 
 ## 🛠️ 技术栈
 
