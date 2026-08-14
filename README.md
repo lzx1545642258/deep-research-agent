@@ -5,7 +5,7 @@
 
 # Deep Multi-Agent Research · 深度研搜
 
-一个基于 **DeepAgents** 的对话式多智能体研究系统，用于金融医药电商领域的深度调研：
+一个基于 **DeepAgents** 的对话式多智能体研究系统，用于垂直领域（如医药）深度调研：
 融合**网络搜索、MySQL 业务数据库、RAGFlow 企业知识库**三类信息源，由主智能体统一调度，
 最终产出调研报告（Markdown / PDF）。
 
