@@ -36,12 +36,27 @@ uv pip install deepeval pytest
 再运行评测（在项目根目录）：
 
 ```bash
-# 方式一：标准 pytest
+# 方式一：标准 pytest（离线演示，用「手写答案」验证裁判能力，快、无成本）
 .venv/bin/python -m pytest evaluation/test_db_eval.py -v
 
 # 方式二：DeepEval 内置 runner
 .venv/bin/python -m deepeval test run evaluation/test_db_eval.py
+
+# 方式三：真实 agent 评测（端到端闭环，真跑 run_deep_agent，有 token/工具成本）
+.venv/bin/python -m evaluation.run_agent_eval                 # 跑全部 DB 用例
+.venv/bin/python -m evaluation.run_agent_eval db-001-buprofen-stock  # 只跑一条
 ```
+
+> 真实评测会实际调用 LLM 与 MySQL 等工具，需确保 `.env` 里的业务模型配置正确、
+> MySQL 已启动；结果落盘到 `evaluation/reports/`（已 gitignore）。
+
+## L1 工具单测（确定性，零 LLM）
+
+```bash
+.venv/bin/python -m pytest evaluation/test_tools.py -v
+```
+
+覆盖：路径穿越防护（`resolve_path`）、SQL 只读白名单（`execute_sql_query`）。
 
 ## 指标说明
 
