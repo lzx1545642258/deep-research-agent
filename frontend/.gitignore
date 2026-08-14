@@ -1,0 +1,8 @@
+node_modules
+dist
+*.local
+
+# 环境变量（不区分环境，均不入库；可参考根目录 .env.example 提供样例）
+.env
+.env.*
+!.env.example
