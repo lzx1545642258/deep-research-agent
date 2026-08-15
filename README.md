@@ -3,7 +3,7 @@
 <!-- TODO: 替换为项目 logo（建议尺寸 ~200x200，PNG 透明背景） -->
 ![Deep Multi-Agent Research Logo](docs/images/logo.png)
 
-# Deep Multi-Agent Research · 深度研搜
+# [Deep Multi-Agent Research · 深度研搜](https://github.com/LZX0719-Hub/deep-research-agent)
 
 一个基于 **DeepAgents** 的对话式多智能体研究系统，用于垂直领域（如医药）深度调研：
 融合**网络搜索、MySQL 业务数据库、RAGFlow 企业知识库**三类信息源，由主智能体统一调度，
