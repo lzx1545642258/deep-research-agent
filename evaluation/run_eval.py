@@ -244,10 +244,13 @@ def _print(results: list[dict], summary: dict[str, Any], run_id: str) -> None:
         p2 = f"{r['l2_pass_rate']:.0%}"
         p3 = f"{r['l3_pass_rate']:.0%}"
         p4 = f"{r['l4_pass_rate']:.0%}"
+        mean_s = "—" if r["l4_mean"] is None else f"{r['l4_mean']}"
+        mn = "—" if r["l4_min"] is None else f"{r['l4_min']}"
+        mx = "—" if r["l4_max"] is None else f"{r['l4_max']}"
         print(
             f"{mark} {r['id']:<27} {r['category']:<8} "
             f"{p2:<5} {p3:<5} {p4:<5} "
-            f"{str(r['l4_mean']):<6} {r['l4_min']}/{r['l4_max']:<10} {delta_s}"
+            f"{mean_s:<6} {mn}/{mx:<10} {delta_s}"
         )
 
 
