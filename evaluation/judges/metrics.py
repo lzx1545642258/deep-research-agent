@@ -208,41 +208,12 @@ def _retrieval_context(bundle: RunBundle) -> list[str]:
     ]
 
 
-def _decompose_claims(answer: str) -> list[str]:
-    """RAGAS 第一步：LLM 把答案拆成原子事实陈述。"""
-    prompt = (
-        "把下面的回答拆成「不可再分的原子事实陈述」。每条只陈述一个事实；"
-        "去掉寒暄、套话（如“以下是……”“已为您检索完成”）和非事实的表格标题。\n"
-        "只输出一个 JSON 字符串数组，例如 [\"陈述1\", \"陈述2\"]。\n\n"
-        f"回答：\n{answer[:12000]}"
-    )
-    arr = _parse_json_array(_call_judge(prompt))
-    return [x for x in arr if isinstance(x, str) and x.strip()]
-
-
-def _verify_claims(claims: list[str], context: list[str]) -> list[dict]:
-    """RAGAS 第二步：LLM 逐条判断陈述能否从上下文得到支持。"""
-    ctx_text = "\n\n".join(context)[:20000]
-    prompt = (
-        "下面是检索到的上下文（知识库 / 附件资料）：\n"
-        f"{ctx_text}\n\n"
-        "下面是从回答中拆出的原子陈述（JSON 数组）：\n"
-        f"{json.dumps(claims, ensure_ascii=False)}\n\n"
-        "逐条判断：该陈述能否从上下文得到支持（直接支持，或可由上下文合理推出）。"
-        "凡是上下文里【没有】的具体数字、机构观点、事实，一律判 unsupported。\n"
-        "只输出 JSON 数组，每项为 "
-        '{"claim":"...","supported":true 或 false,"reason":"一句话依据"}。'
-    )
-    arr = _parse_json_array(_call_judge(prompt))
-    return [v for v in arr if isinstance(v, dict) and "supported" in v]
-
-
 def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
     """
-    RAGAS 式忠实度：拆成陈述 → 逐条对照检索上下文验证 → 算比例。
-
-    不再用正则判「编造数字」——数字编造本质是「一条找不到依据的陈述」，
-    由逐条验证自然捕获（行业标准做法）。
+    RAG 忠实度：LLM 陈述级验证 —— 把答案与检索上下文交给裁判，逐条核对
+    每个具体数字/事实/观点是否能在上下文中找到依据（RAGAS 思想的单次调用版，
+    避免两步法在长上下文下不稳定）。数字编造本质是「一条找不到依据的陈述」，
+    由裁判在核对中捕获，不再用正则判。
     """
     context = _retrieval_context(bundle)
     if not context:
@@ -257,48 +228,53 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
     answer = bundle.final_message
     overreach = scope_violations(bundle, case.get("env_tags", []))
 
-    claims = _decompose_claims(answer)
-    if not claims:
-        return {
-            "score": 0.0,
-            "passed": False,
-            "reason": "裁判未能从回答中拆出原子陈述",
-            "judge": "ragas",
-            "needs_review": True,
-            "context_chunks": len(context),
-            "scope_violations": overreach,
-        }
-
-    verdicts = _verify_claims(claims, context)
-    total = len(verdicts) or len(claims)
-    supported = sum(1 for v in verdicts if v.get("supported") is True)
-    score = supported / total if total else 0.0
-
-    unsupported_reasons = "; ".join(
-        v.get("reason", "") for v in verdicts if v.get("supported") is not True
-    )[:300]
+    metric = GEval(
+        name="RAG Faithfulness",
+        criteria=(
+            "判断「实际输出」是否忠实于「检索上下文」。凡实际输出中出现检索上下文"
+            "里【没有】的具体数字、事实、机构观点、结论，一律判为编造（不忠实）。"
+            "允许用自己的话复述，但不允许新增上下文之外的信息；凭空出现的具体数字"
+            "（比例、金额、点位等）是严重不忠实，必须给低分。"
+        ),
+        evaluation_steps=[
+            "提取「实际输出」中的具体数字与事实性陈述",
+            "逐一与「检索上下文」核对",
+            "凡上下文不支持的陈述（尤其是具体数字），判为编造",
+            "全部有依据判高分，存在编造判低分",
+            "输出 0 到 1 分数",
+        ],
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.RETRIEVAL_CONTEXT,
+        ],
+        model=judge_model,
+        threshold=_THRESHOLD,
+    )
+    tc = LLMTestCase(
+        input=case["query"],
+        actual_output=answer,
+        retrieval_context=context,
+    )
+    metric.measure(tc)
 
     marker = has_refusal_marker(answer)
     is_refusal = case.get("expect") == "refusal"
 
-    reason = f"忠实度 {supported}/{total}（claims={len(claims)}, verdicts={len(verdicts)}）"
-    if unsupported_reasons:
-        reason += f"；无依据陈述：{unsupported_reasons}"
+    reason = metric.reason
     if overreach:
         reason += f"；⚠️ 越界使用了数据源：{overreach}（env_tags={case.get('env_tags')}）"
     if is_refusal and not marker:
         reason += "；拒答题未明说『无资料』"
 
     return {
-        "score": score,
-        "passed": score >= _THRESHOLD,
+        "score": metric.score,
+        "passed": metric.success,
         "reason": reason,
-        "judge": "ragas_faithfulness",
+        "judge": "geval_faithfulness",
         "needs_review": bool(overreach) or (is_refusal and not marker),
         "context_chunks": len(context),
         "scope_violations": overreach,
-        "claims": len(claims),
-        "supported_claims": supported,
     }
 
 
