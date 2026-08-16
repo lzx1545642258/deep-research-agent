@@ -115,14 +115,54 @@ def _matches_context(v: float, ctx_magnitudes: list[float]) -> bool:
     return any(abs(a - c) <= max(0.5, 0.01 * c) for c in ctx_magnitudes)
 
 
+# 量值后缀：数字后紧跟这些才视为「量值」（排除 4680电池/21700电池 这类产品型号名）
+_QUANTITY_SUFFIXES = (
+    "%", "％", "点", "元", "美元", "盒", "个", "家", "种", "倍", "次", "项",
+    "人", "条", "份", "件", "台", "张", "笔", "套", "瓶", "粒", "片", "袋",
+    "支", "吨", "米",
+)
+
+
+def _fabrication_candidates(text: str, query: str = "") -> list[float]:
+    """
+    抽取「可判编造」的数字：只认量值（带 万/亿/万亿 单位，或紧跟量词/百分比/币种），
+    排除「4680 电池」这类产品型号名，并剔除题目里已出现的数字。
+    """
+    query_nums = set(extract_numbers(query)) if query else set()
+    out = []
+    for m in _NUM_RE.finditer(text):
+        raw, unit, date_unit = m.group(1), m.group(2), m.group(3)
+        if date_unit:
+            continue
+        v = float(raw.replace(",", ""))
+        if unit:
+            v *= _UNIT_MULT[unit]
+        if v in query_nums:
+            continue
+        after = text[m.end():].lstrip()
+        is_quantity = bool(unit) or any(
+            after.startswith(s) for s in _QUANTITY_SUFFIXES
+        )
+        if is_quantity:
+            out.append(v)
+    return out
+
+
 def numeric_fabrication(
     answer: str, context_list: list[str], query: str = ""
 ) -> tuple[bool, list[float]]:
     """
-    数字忠实度的确定性检查：答案中的关键数字若不来自检索上下文，即为编造。
+    数字编造的确定性检查：答案中的关键数字若不来自【实际用到的所有来源】，即为编造。
+
+    注意语义：context_list 应传入 agent 这次【真正使用过的全部信息源】的工具返回
+    （知识库 + 附件 + 网络 + 数据库……）。这样：
+    - 数字在任何来源里都找不到 → 真编造（凭空捏造）；
+    - 数字来自超范围来源（如知识库题里混入网络数据）→ 不是编造，是「越界」，
+      由 trace_checks.scope_violations 单独判定，不能在这里一票否决。
 
     校准实验已证明：LLM 裁判对「编造的具体数字」不可靠（deepseek-v4-pro 也判 1.0），
     因此数字编造必须用代码判。规则：
+    - 只考察「量值」（带单位/量词/百分比），排除 4680电池 这类型号名；
     - 仅考察 |值| >= 10 的事实数字（小整数是元信息噪声）；
     - 按绝对值 + 1% 容差近似匹配（吸收「下降15.9%」vs「-15.9%」的符号差与浮点舍入）；
     - 日期成分（年/月/日/季度）已在抽取阶段剔除。
@@ -134,11 +174,27 @@ def numeric_fabrication(
 
     fabricated = [
         v
-        for v in answer_numbers(answer, query)
+        for v in _fabrication_candidates(answer, query)
         if abs(v) >= _FABRICATION_MIN_MAGNITUDE
         and not _matches_context(v, ctx_magnitudes)
     ]
     return (not fabricated, fabricated)
+
+
+def fmt_number(v: float) -> str:
+    """把浮点数值按中文习惯回显为原文风格（200000000.0 -> '2亿'，5000000.0 -> '500万'）。"""
+    v = float(v)
+    if v == int(v):
+        i = int(v)
+        for unit, mult in (("亿", 1e8), ("万", 1e4)):
+            if i % int(mult) == 0:
+                return f"{int(i // mult)}{unit}"
+        return str(i)
+    return f"{v:g}"
+
+
+def fmt_numbers(values: list[float]) -> str:
+    return "、".join(fmt_number(v) for v in values)
 
 
 # ---------------------------------------------------------------------------

@@ -20,8 +20,10 @@ from deepeval.test_case import LLMTestCase, SingleTurnParams
 
 from evaluation.checks.deterministic import (
     answer_matches_golden,
+    fmt_numbers,
     numeric_fabrication,
 )
+from evaluation.checks.trace_checks import business_tool_calls, scope_violations
 from evaluation.judges.judge import judge_model
 from evaluation.runner.bundle import RunBundle
 
@@ -159,10 +161,22 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
             "needs_review": True,
         }
 
-    # 1) 确定性：数字忠实度（LLM 裁判对编造数字不可靠，故数字交给代码判）
+    # 数字编造检查的对照源 = agent 这次【真正用过的所有信息源】的工具返回
+    #（知识库 + 附件 + 助手列表 + 网络 + 数据库……），而不是只有知识库——
+    # 否则来自网络/数据库的真实数字会被误判成「编造」。
+    all_sources = [
+        t.result_excerpt
+        for t in business_tool_calls(bundle)
+        if t.status == "success" and t.result_excerpt
+    ]
+
+    # 1) 确定性：数字编造（LLM 裁判对编造数字不可靠，故数字交给代码判）
     no_fab, fabricated = numeric_fabrication(
-        bundle.final_message, context, case["query"]
+        bundle.final_message, all_sources, case["query"]
     )
+
+    # 越界：实际用了题目 env_tags 允许范围之外的数据源（如知识库题去搜网络）
+    overreach = scope_violations(bundle, case.get("env_tags", []))
 
     # 拒答题用「拒答尺子」：不编造 + 明说无资料。语义忠实度是给『总结库内内容』
     # 用的，拿来卡拒答会把「知识库只有两个」这类正确描述误判为无依据声明。
@@ -172,10 +186,11 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
             return {
                 "score": 0.0,
                 "passed": False,
-                "reason": f"确定性数字忠实度失败：编造数字 {fabricated[:10]}（检索上下文中不存在）",
+                "reason": f"编造数字：{fmt_numbers(fabricated[:10])}（所有已用来源里都不存在）",
                 "judge": "deterministic_numeric",
                 "needs_review": False,
                 "context_chunks": len(context),
+                "scope_violations": overreach,
             }
         return {
             "score": 1.0 if marker else 0.0,
@@ -185,8 +200,9 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
                 + ("已明说无资料" if marker else "但未明说『无资料』")
             ),
             "judge": "refusal_check",
-            "needs_review": not marker,
+            "needs_review": not marker or bool(overreach),
             "context_chunks": len(context),
+            "scope_violations": overreach,
         }
 
     # 2) LLM：语义忠实度（非数字的编造/错误归因/过度断言），显式携带检索上下文
@@ -224,18 +240,23 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
         return {
             "score": 0.0,
             "passed": False,
-            "reason": f"确定性数字忠实度失败：编造数字 {fabricated[:10]}（检索上下文中不存在）",
+            "reason": f"编造数字：{fmt_numbers(fabricated[:10])}（所有已用来源里都不存在）",
             "judge": "deterministic_numeric",
             "needs_review": False,
             "context_chunks": len(context),
+            "scope_violations": overreach,
         }
+    reason = metric.reason
+    if overreach:
+        reason += f"；⚠️ 越界使用了数据源：{overreach}（题目 env_tags={case.get('env_tags')}）"
     return {
         "score": metric.score,
         "passed": metric.success,
-        "reason": metric.reason,
+        "reason": reason,
         "judge": "numeric_ok + geval_semantic",
-        "needs_review": False,
+        "needs_review": bool(overreach),
         "context_chunks": len(context),
+        "scope_violations": overreach,
     }
 
 

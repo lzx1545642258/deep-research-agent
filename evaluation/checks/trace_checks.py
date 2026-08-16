@@ -98,3 +98,32 @@ def check_no_infra_error(bundle: RunBundle) -> tuple[bool, str]:
     if bundle.error:
         return False, bundle.error
     return True, ""
+
+
+# ---------------------------------------------------------------------------
+# 数据源越界检查（L4 软信号）：实际使用的数据源工具是否超出题目允许范围
+# ---------------------------------------------------------------------------
+
+# env_tag -> 该数据源对应的工具集合
+DATA_SOURCE_TOOLS: dict[str, set[str]] = {
+    "mysql": {"list_sql_tables", "get_table_data", "execute_sql_query"},
+    "tavily": {"internet_search"},
+    "ragflow": {"get_assistant_list", "create_ask_delete"},
+}
+
+# 交付类/通用工具（写文件、读附件）不属于「数据源」，永远允许
+ALWAYS_ALLOWED_TOOLS = {"generate_markdown", "convert_md_to_pdf", "read_file_content"}
+
+
+def scope_violations(bundle: RunBundle, env_tags: list[str]) -> list[str]:
+    """
+    返回实际用到、但不在题目 env_tags 允许范围内的【数据源工具】列表。
+
+    例：知识库题（env_tags=['ragflow']）却调用了 internet_search / execute_sql_query
+    → 越界（rag-002 即此情况）。这是软信号：只报告告警，不直接判 0 分。
+    """
+    allowed = set(ALWAYS_ALLOWED_TOOLS)
+    for tag in env_tags:
+        allowed |= DATA_SOURCE_TOOLS.get(tag, set())
+    used = {t.name for t in business_tool_calls(bundle)}
+    return sorted(used - allowed)

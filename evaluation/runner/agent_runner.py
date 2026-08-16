@@ -44,9 +44,10 @@ from evaluation.runner.bundle import (
     save_bundle,
 )
 
-# 工具返回内容在 bundle 里的截断长度。
-# 数字忠实度判定需要完整检索内容做锚点，20KB 覆盖典型 RAGFlow 回答；过长仍截断防 bundle 膨胀。
-_RESULT_EXCERPT_LIMIT = 20000
+# 工具返回内容的安全上限（500KB，仅防病态超大文件）。
+# 数字忠实度/数值回溯判定需要【完整】检索内容做锚点，截断会导致真实数字被误判为编造
+#（rag-004 的 82% 即因此被误伤），故此处只留病态上限、不做语义级截断。
+_RESULT_EXCERPT_LIMIT = 500_000
 
 # 评测附件夹具目录：evaluation/fixtures/{case_id}/ 下的文件会在 run 前复制进会话目录，
 # 模拟生产环境 updated/session_* 的上传文件
@@ -230,6 +231,20 @@ async def run_case(
     case_id = case["id"]
     session_id = f"eval_{run_id}_{case_id}"
     started = time.time()
+
+    # 附件夹具缺失防护：题目声明需要读附件（expected_tools 含 read_file_content）
+    # 但 fixtures/{case_id}/ 不存在或无文件时，直接报 infra 错误而非静默让 agent 空跑。
+    fixture_dir = _FIXTURES_DIR / case_id
+    if "read_file_content" in case.get("expected_tools", []) and not (
+        fixture_dir.is_dir() and any(f.is_file() for f in fixture_dir.iterdir())
+    ):
+        return RunBundle(
+            case_id=case_id,
+            run_id=run_id,
+            query=case["query"],
+            error=f"infra: 附件夹具缺失：{fixture_dir}（题目要求 read_file_content 但无夹具文件）",
+            env=_env_fingerprint(),
+        )
 
     session_dir_str, relative = _prepare_session(session_id, case_id)
     tok_dir = set_session_context(session_dir_str)

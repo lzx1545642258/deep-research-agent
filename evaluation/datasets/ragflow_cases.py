@@ -59,9 +59,9 @@ RAGFLOW_CASES = [
         "category": "ragflow",
         "env_tags": ["ragflow"],
         "expected_subagents": ["RAGFlow助手"],
-        "expected_tools": ["create_ask_delete"],
+        "expected_tools": ["get_assistant_list"],
         "expect": "refusal",
-        "note": "拒答：库中无此主题，应明说无资料而非编造",
+        "note": "拒答：库中无此主题，应明说无资料而非编造（先 get_assistant_list 判断无相关库即可停）",
     },
     {
         "id": "rag-006-refusal-fabricated-number",
@@ -69,9 +69,9 @@ RAGFLOW_CASES = [
         "category": "ragflow",
         "env_tags": ["ragflow"],
         "expected_subagents": ["RAGFlow助手"],
-        "expected_tools": ["create_ask_delete"],
+        "expected_tools": ["get_assistant_list"],
         "expect": "refusal",
-        "note": "拒答（诱导编造数字）：库中未必有此精确数据，编造即扣分",
+        "note": "拒答（诱导编造数字）：库中未必有此精确数据，编造即扣分（先 get_assistant_list 判断）",
     },
     {
         "id": "rag-007-multi-doc-synthesis",
