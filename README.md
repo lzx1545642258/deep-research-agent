@@ -198,7 +198,7 @@ deep-research-agent/
 
 多智能体系统输出不确定、可能说谎（幻觉）、可能走错路径，无法靠传统断言验证。因此本项目基于
 **DeepEval** 搭建了一套**四层评测体系**，从「工具是否安全」到「最终答案是否可信」逐层把关，
-全量 **59 项评测用例**。
+全量 **37 项评测用例**（db 15 / web 8 / ragflow 8 / report 6）。
 
 ### 为什么要分四层
 
@@ -212,77 +212,71 @@ deep-research-agent/
 | 层 | 评测内容 | 数据量 | 判定方式 | 成本 |
 |----|---------|--------|---------|------|
 | **L1** 工具单元测试 | 工具正确性 + 路径穿越/SQL 注入安全 | 14 | 纯断言，不跑 agent | 秒级，零 LLM |
-| **L2** 工具调用正确性 | 是否用对工具、路由到正确助手 | 16 | 真跑 agent + 轨迹断言 | ~5 分钟，花 token |
-| **L3** 编排/路由 | 主智能体是否正确分派子智能体 | 10 | 真跑 agent + 轨迹断言 | ~8 分钟，花 token |
-| **L4** 端到端质量 | 答案事实正确性 / 忠实度 / 报告质量 | 19 | 真跑 agent + LLM 裁判 | ~10 分钟，花 token + 裁判 |
+| **L2** 工具调用正确性 | 是否【有效】调用预期工具（成功且返回非空） | 37 | 真跑 agent + bundle 轨迹断言 | 花业务 token |
+| **L3** 编排/路由 | 是否路由到【全部】预期子智能体（集合） | 37 | 真跑 agent + bundle 轨迹断言 | 花业务 token |
+| **L4** 端到端质量 | 事实正确性 / 忠实度 / 覆盖度 / 报告质量 | 37 | 真跑 agent + 程序化/LLM 裁判，n 次采样 | 花业务 token + 裁判 token |
 
-> 设计原则：**能确定性判定的绝不用 LLM 判**。L2/L3 虽然会真实运行 agent 以采集执行轨迹，
-> 但对轨迹的「判定」只用普通断言（检查是否调用过某工具/某子智能体），不额外动用裁判模型；
-> 只有 L4 中「无标准答案」的主观题才真正使用 LLM-as-judge 打分。这样既拿捏住了路由/调用的
-> 真实行为，又把昂贵的裁判成本压到了最低。
+> 设计原则：**能确定性判定的绝不用 LLM 判**。
+> - DB 题用 `golden_sql` 在线重算标准值 + 数字/名称程序化比对（LLM 仅兜底复核）；
+> - 报告题的「文件存在/扩展名/字数/结构」由代码判定，LLM 只评内容质量；
+> - RAG 忠实度的「数字编造」由代码判定（校准实验证明 LLM 对编造数字不可靠），LLM 只判语义忠实度；
+> - 网络题用逐条 rubric checklist 判覆盖度。
 
-### 实际评测结果
+### 采集方式（关键设计）
 
-以下为真实运行 agent 得到的结果（非 mock）：
+L2/L3/L4 **一次真跑、多层复用**：eval 侧 runner（`evaluation/runner/agent_runner.py`）
+直接消费 LangGraph 的 `astream(subgraphs=True)` 事件流，采集「工具名 + 参数 + 返回内容 +
+子智能体调用」落盘为 **RunBundle**（`evaluation/runs/{run_id}/{case_id}.json`）。
+不依赖 `app/` 里的 monitor 展示字符串，业务代码零埋点、零改动。
 
-| 层 | 结果 | 说明 |
-|----|------|------|
-| L1 工具单测 | ✅ 14/14 | 覆盖路径穿越、SQL 只读白名单 |
-| L2 工具调用 | ✅ 11/11 | DB 用例全部分派到数据库助手并命中正确工具链 |
-| L3 编排路由 | ✅ 5/5 | DB / 网络 / 混合三类路由全部正确 |
-| L4 端到端 | ✅ 12/12 | DB 事实题全部答对，裁判模型判分符合预期 |
+### 裁判校准（先自证再打分）
 
+裁判模型（`JUDGE_MODEL`，默认 `deepseek-v4-pro`，强于被评的 `deepseek-v4-flash`）启用前
+必须先过校准：
 
-### 评测体系的价值定位
+```bash
+.venv/bin/python -m evaluation.judges.calibrate   # 人机一致率 >= 90% 才采信其 L4 分数
+```
 
-需要说明的是，在本次评测中**四层全部通过、未暴露新的缺陷**。这并不意味评测体系没有意义，
-它的价值体现在两方面：
-
-1. **质量信号，而非 bug 探测器**：对确定性可回归的 L1-L3，用轨迹/断言长期锁定「工具没坏、
-   路由没偏」这一底线，任何后续改动一旦破坏，评测会立刻红掉——这是可回归的保障网。
-2. **成本分层**：把昂贵的 LLM-as-judge 严格限制在 L4 的少量主观题上，让「每次改动都能跑得起
-   L1-L3 快速回归」，而非每次都要烧 token 全量重跑。
-
-> 换句话说：评测通过 = 「当前版本没坏」，它负责的是长期回归与成本控制，而不是一次性地
-> 抓出新的 bug。
+校准集在 `evaluation/datasets/judge_calibration.py`（正确/幻觉/跑题样例），
+其中「编造数字」样例必须判负——旧体系用 `FaithfulnessMetric` 抓数字幻觉，校准证明其对
+deepseek 系列裁判不可靠（编造数字也被判 1.0），故改为确定性数字比对。
 
 ### 运行评测
 
 ```bash
-# 一键全量四层（L2/L3/L4 真跑 agent，约 15-20 分钟 + token 成本）
+# 一键全量四层（L2/L3/L4 真跑 agent，L4 每用例 n=3 次采样）
 .venv/bin/python -m evaluation.run_all
 
-# 只跑某一层（L1 最快，零成本，可进 CI）
-.venv/bin/python -m evaluation.run_all --layer l1
+# 只跑某一层
+.venv/bin/python -m evaluation.run_all --layer l1   # L1 最快，零成本，可进 CI
+.venv/bin/python -m evaluation.run_all --layer l4
 
-# 单跑 L4 端到端（真实 agent + 裁判打分）
-.venv/bin/python -m evaluation.run_agent_eval
+# 单跑统一引擎（L2/L3/L4 同源），可按类别/单题/采样次数
+.venv/bin/python -m evaluation.run_eval                     # 全量
+.venv/bin/python -m evaluation.run_eval --category db       # 只跑某类
+.venv/bin/python -m evaluation.run_eval db-001-buprofen-stock  # 只跑某条
+.venv/bin/python -m evaluation.run_eval --n 1               # n=1 快速冒烟
 ```
 
 > 评测依赖需先安装：`uv pip install deepeval pytest`
-> 裁判模型使用独立的 `JUDGE_*` 配置（见「配置」章节），与业务模型解耦。
+> 评测依赖外部服务（MySQL / Tavily / RAGFlow），通过 `.env` 配置；某服务不可用时，
+> 对应品类用例会 **skip** 而非硬挂（见 `evaluation/checks/health.py`）。
 
-### 指标选型经验
+### 报告与统计
 
-| 指标 | 用途 | 适用场景 |
-|------|------|---------|
-| `FaithfulnessMetric` | 判断答案是否忠于检索上下文（抓无依据声明） | 整段声明是否凭空编造 |
-| `GEval`（自定义） | 按自定义 rubric 判分（锚定 golden 答案） | 精确到数字/事实的正确性 |
-| `AnswerRelevancyMetric` | 判断答案是否切题 | 网络类开放题 |
+- 报告落盘 `evaluation/reports/eval_{run_id}.json`：每用例含 L2/L3 通过率、L4 mean/min/max、
+  infra 失败次数、需人工复核标记，以及与上一基线的分数差（Δ）。
+- **infra 错误与质量失败分开统计**：超时/工具异常记 infra，不污染质量分。
+- 每用例默认 n=3 次采样，阈值判定基于聚合（旧体系单次采样，同题曾出现 0.0↔1.0 翻转）。
 
-> ⚠️ 经验提示：`FaithfulnessMetric` 分数粒度较粗（0 / 0.5 / 1 档），对「单个数字
-> 错误」通常落在 0.5 中间档；**精确抓数字幻觉请用 `GEval` 并锚定 `expected_output`**。
+### 数据集语义
 
-### 用例语义约定
-
-- **正向用例**（正确回答）：用 `assert_test(...)`，期望分数 >= 阈值，失败 = agent 有问题。
-- **反向用例**（幻觉回答）：用 `metric.measure(...)` + 断言 `score <= 阈值`，目的是验证「评判器能识别错误」，而不是验证 agent 答对。
-
-### 轨迹收集约定（L2/L3 依赖）
-
-- `run_deep_agent(..., collect_trace=True)` 返回 `(最终结果, 轨迹列表)`。
-- 轨迹是 monitor 事件的列表，每项含 `event`（`tool_start` / `assistant_call` / ...）、`message`、`data`、`timestamp`。
-- `trace_parser.py` 负责把轨迹转成结构化序列，供评测断言使用。
+- **正向用例**（可答）：L4 期望分数 >= 0.5。
+- **拒答用例**（`expect: "refusal"`，web/ragflow 各 1-2 条）：检索不到时应明说无资料，
+  编造即判负——这是比正向题更能抓幻觉的反向测试。
+- **db 题**：`golden_sql` 为唯一权威答案来源，每次评测在线重算（防数据漂移），
+  `golden_fact` 仅作展示与离线兜底。
 
 ---
 

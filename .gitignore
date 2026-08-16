@@ -66,4 +66,5 @@ Thumbs.db
 
 # 评测产物（真实运行结果、pytest 缓存）
 /evaluation/reports
+/evaluation/runs
 .pytest_cache

@@ -1,44 +1,34 @@
 """
-L3 编排/路由质量评测
+L3 编排/路由质量（薄壳）：真跑一条用例 → 复用 runner 的 bundle → 集合路由断言
 
-对每条路由用例真实调用 run_deep_agent(collect_trace=True)，断言：
-- 主智能体是否把任务路由到了「预期子智能体」
-- （可选）执行顺序是否合规（先取信息，再生成文件）
+- expected_subagents 是【集合】，混合题必须全部命中才算过（旧版只查一个）；
+- 环境门控：依赖服务不可用则 skip。
 
-这是纯轨迹断言（确定性，不用 LLM 判分）。
-运行方式（项目根目录）：
-    .venv/bin/python -m pytest evaluation/test_orchestration.py -v
+运行：.venv/bin/python -m pytest evaluation/test_orchestration.py -v
 """
 
 import asyncio
+from datetime import datetime
 
 import pytest
 
-from app.agent.main_agent import run_deep_agent
-from evaluation.datasets.orchestration_cases import ORCHESTRATION_CASES
-from evaluation.trace_parser import extract_assistant_calls
+from evaluation.checks.health import skip_if_unavailable
+from evaluation.checks.trace_checks import check_routing
+from evaluation.datasets import ALL_CASES
+from evaluation.runner import run_case
 
 
 async def _run_once(case: dict):
-    output, trace = await run_deep_agent(
-        case["query"], f"eval_l3_{case['id']}", collect_trace=True
-    )
-    return output, trace
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return await run_case(case, run_id=f"l3_{run_id}")
 
 
-@pytest.mark.parametrize(
-    "case",
-    ORCHESTRATION_CASES,
-    ids=lambda c: c["id"],
-)
+@pytest.mark.parametrize("case", ALL_CASES, ids=lambda c: c["id"])
 def test_subagent_routing(case):
-    """L3：主智能体应把任务路由到预期子智能体。"""
-    output, trace = asyncio.run(_run_once(case))
+    """L3：主智能体必须路由到【所有】预期子智能体。"""
+    skip_if_unavailable(case.get("env_tags", []))
+    bundle = asyncio.run(_run_once(case))
 
-    assistants = extract_assistant_calls(trace)
-    expected = case["expected_subagent"]
-
-    assert expected in assistants, (
-        f"[{case['id']}] 未路由到预期子智能体「{expected}」"
-        f"（query={case['query']}），实际调用: {assistants}"
-    )
+    assert bundle.error is None, f"[{case['id']}] infra 错误：{bundle.error}"
+    ok, msg = check_routing(bundle, case.get("expected_subagents", []))
+    assert ok, f"[{case['id']}] {msg}"
