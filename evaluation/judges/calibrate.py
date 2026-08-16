@@ -50,14 +50,16 @@ def _fake_bundle(sample: dict) -> RunBundle:
 
 
 def _judge(sample: dict) -> dict:
+    dim = sample["dim"]
     case = {
         "id": sample["id"],
         "query": sample["query"],
         "golden_fact": sample.get("golden"),
         "rubric_checklist": sample.get("rubric_checklist"),
+        # rag 样例的 env_tags 标记为 ragflow，避免 scope_violations 误报 create_ask_delete 越界
+        "env_tags": ["ragflow"] if dim == "rag" else [],
     }
     bundle = _fake_bundle(sample)
-    dim = sample["dim"]
     if dim == "db":
         return judge_db(case, bundle)
     if dim == "rag":

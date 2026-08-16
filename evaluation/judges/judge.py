@@ -10,10 +10,16 @@
 
 import os
 
-from deepeval.models import DeepSeekModel
 from dotenv import find_dotenv, load_dotenv
 
 load_dotenv(find_dotenv())
+
+# RAGAS 式忠实度需要裁判一次性读入较长的上下文（拆陈述 + 逐条验证），
+# 默认 88.5s/attempt、180s/task 容易超时，这里放宽超时预算。
+os.environ.setdefault("DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE", "300")
+os.environ.setdefault("DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE", "600")
+
+from deepeval.models import DeepSeekModel  # noqa: E402
 
 
 def get_judge_model() -> DeepSeekModel:

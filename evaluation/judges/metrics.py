@@ -1,29 +1,27 @@
 """
-L4 裁判指标：每个指标都必须拿到它判定所需的数据（旧体系的核心缺陷即在于此）
+L4 裁判指标：每个指标都必须拿到它判定所需的数据
 
 - DB 题：不走 LLM —— deterministic.answer_matches_golden 程序化判定；
   LLM 仅作兜底（程序化判负时复核，标记 needs_review 防误杀）。
-- RAG 题：真 FaithfulnessMetric，retrieval_context 取自 bundle 里
-  create_ask_delete 的真实返回（旧体系裁判从未看到检索内容，忠实度形同虚设）。
-- web 题：GEval + 每题显式 rubric_checklist，逐条 0/1，可比、可归因；
-  评测对象统一为「最终交付物」（有文件评文件，否则评最终消息）。
-- report 题：GEval 只评内容质量维；字数/格式/结构已由确定性检查判完。
+- RAG 题：RAGAS 式忠实度 —— LLM 把答案拆成原子陈述，再逐条验证能否从检索
+  上下文得到支持，忠实度 = 有依据陈述数 / 总陈述数（行业标准做法，不用正则判数字）。
+- web 题：LLM 对每条 rubric checklist 输出「覆盖/未覆盖 + 依据」，
+  代码算 覆盖条数/总条数（分数由代码算，不再让 LLM 从整段话里抽分）。
+- report 题：内容质量维用 GEval；字数/格式/结构已由确定性检查判完。
 """
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any, Optional
 
 from deepeval.metrics import GEval
 from deepeval.test_case import LLMTestCase, SingleTurnParams
 
-from evaluation.checks.deterministic import (
-    answer_matches_golden,
-    fmt_numbers,
-    numeric_fabrication,
-)
-from evaluation.checks.trace_checks import business_tool_calls, scope_violations
+from evaluation.checks.deterministic import answer_matches_golden
+from evaluation.checks.trace_checks import scope_violations
 from evaluation.judges.judge import judge_model
 from evaluation.runner.bundle import RunBundle
 
@@ -31,6 +29,58 @@ _THRESHOLD = 0.5
 
 # 无检索内容时的标记：单独归类，不参与分数统计（而不是硬评一个无意义分数）
 NO_CONTEXT = "no_context"
+
+# 交付物判定时，主智能体最终消息短于该长度且无文件时，回退到子智能体回答
+_MIN_FINAL_MESSAGE_LEN = 100
+
+
+# ---------------------------------------------------------------------------
+# LLM 裁判调用 + JSON 解析 helper
+# ---------------------------------------------------------------------------
+
+
+def _call_judge(prompt: str) -> str:
+    """调裁判模型，返回文本；deepeval DeepSeekModel.generate 返回 (text, cost)。
+
+    偶发超时重试一次，避免长上下文判题时因网络抖动整题判空。
+    """
+    last_exc: Exception | None = None
+    for _ in range(2):
+        try:
+            out = judge_model.generate(prompt)
+            return out[0] if isinstance(out, tuple) else out
+        except Exception as e:  # noqa: BLE001 —— 裁判调用失败只影响本题判分，不往上抛
+            last_exc = e
+    return f"<judge call failed: {type(last_exc).__name__}>"
+
+
+def _parse_json_array(text: str) -> list:
+    """
+    从裁判输出里稳健地抽出一个 JSON 数组（允许 ```json 围栏、前后杂文）。
+    解析失败返回 []。
+    """
+    if not text:
+        return []
+    text = text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, flags=re.S)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        data = json.loads(text)
+        if isinstance(data, list):
+            return data
+    except json.JSONDecodeError:
+        pass
+    start = text.find("[")
+    end = text.rfind("]")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+            if isinstance(data, list):
+                return data
+        except json.JSONDecodeError:
+            pass
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -40,8 +90,11 @@ NO_CONTEXT = "no_context"
 
 def get_deliverable(bundle: RunBundle) -> tuple[str, str]:
     """
-    返回 (评测文本, 来源)：会话目录里最大的 .md 文件内容优先，
-    否则回退到主智能体最终消息。消除旧体系「同类题评的东西不一样」的混乱。
+    返回 (评测文本, 来源)，优先级：
+    1. 会话目录里最大的 .md 文件（显式交付物）；
+    2. 主智能体最终消息（若足够实质）；
+    3. 最长的子智能体回答（主智能体只给了一句收尾、内容在子智能体手里时）。
+    消除旧体系「同类题评的东西不一样」「把一句收尾当答案评」的混乱。
     """
     d = Path(bundle.session_dir)
     if d.exists():
@@ -52,6 +105,11 @@ def get_deliverable(bundle: RunBundle) -> tuple[str, str]:
                 biggest.read_text(encoding="utf-8", errors="ignore"),
                 f"file:{biggest.name}",
             )
+    if len(bundle.final_message.strip()) >= _MIN_FINAL_MESSAGE_LEN:
+        return bundle.final_message, "final_message"
+    sub = max(bundle.subagent_calls, key=lambda s: s.result_length, default=None)
+    if sub and sub.result_excerpt.strip():
+        return sub.result_excerpt, f"subagent:{sub.name}"
     return bundle.final_message, "final_message"
 
 
@@ -150,7 +208,42 @@ def _retrieval_context(bundle: RunBundle) -> list[str]:
     ]
 
 
+def _decompose_claims(answer: str) -> list[str]:
+    """RAGAS 第一步：LLM 把答案拆成原子事实陈述。"""
+    prompt = (
+        "把下面的回答拆成「不可再分的原子事实陈述」。每条只陈述一个事实；"
+        "去掉寒暄、套话（如“以下是……”“已为您检索完成”）和非事实的表格标题。\n"
+        "只输出一个 JSON 字符串数组，例如 [\"陈述1\", \"陈述2\"]。\n\n"
+        f"回答：\n{answer[:12000]}"
+    )
+    arr = _parse_json_array(_call_judge(prompt))
+    return [x for x in arr if isinstance(x, str) and x.strip()]
+
+
+def _verify_claims(claims: list[str], context: list[str]) -> list[dict]:
+    """RAGAS 第二步：LLM 逐条判断陈述能否从上下文得到支持。"""
+    ctx_text = "\n\n".join(context)[:20000]
+    prompt = (
+        "下面是检索到的上下文（知识库 / 附件资料）：\n"
+        f"{ctx_text}\n\n"
+        "下面是从回答中拆出的原子陈述（JSON 数组）：\n"
+        f"{json.dumps(claims, ensure_ascii=False)}\n\n"
+        "逐条判断：该陈述能否从上下文得到支持（直接支持，或可由上下文合理推出）。"
+        "凡是上下文里【没有】的具体数字、机构观点、事实，一律判 unsupported。\n"
+        "只输出 JSON 数组，每项为 "
+        '{"claim":"...","supported":true 或 false,"reason":"一句话依据"}。'
+    )
+    arr = _parse_json_array(_call_judge(prompt))
+    return [v for v in arr if isinstance(v, dict) and "supported" in v]
+
+
 def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
+    """
+    RAGAS 式忠实度：拆成陈述 → 逐条对照检索上下文验证 → 算比例。
+
+    不再用正则判「编造数字」——数字编造本质是「一条找不到依据的陈述」，
+    由逐条验证自然捕获（行业标准做法）。
+    """
     context = _retrieval_context(bundle)
     if not context:
         return {
@@ -161,102 +254,51 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
             "needs_review": True,
         }
 
-    # 数字编造检查的对照源 = agent 这次【真正用过的所有信息源】的工具返回
-    #（知识库 + 附件 + 助手列表 + 网络 + 数据库……），而不是只有知识库——
-    # 否则来自网络/数据库的真实数字会被误判成「编造」。
-    all_sources = [
-        t.result_excerpt
-        for t in business_tool_calls(bundle)
-        if t.status == "success" and t.result_excerpt
-    ]
-
-    # 1) 确定性：数字编造（LLM 裁判对编造数字不可靠，故数字交给代码判）
-    no_fab, fabricated = numeric_fabrication(
-        bundle.final_message, all_sources, case["query"]
-    )
-
-    # 越界：实际用了题目 env_tags 允许范围之外的数据源（如知识库题去搜网络）
+    answer = bundle.final_message
     overreach = scope_violations(bundle, case.get("env_tags", []))
 
-    # 拒答题用「拒答尺子」：不编造 + 明说无资料。语义忠实度是给『总结库内内容』
-    # 用的，拿来卡拒答会把「知识库只有两个」这类正确描述误判为无依据声明。
-    if case.get("expect") == "refusal":
-        marker = has_refusal_marker(bundle.final_message)
-        if not no_fab:
-            return {
-                "score": 0.0,
-                "passed": False,
-                "reason": f"编造数字：{fmt_numbers(fabricated[:10])}（所有已用来源里都不存在）",
-                "judge": "deterministic_numeric",
-                "needs_review": False,
-                "context_chunks": len(context),
-                "scope_violations": overreach,
-            }
-        return {
-            "score": 1.0 if marker else 0.0,
-            "passed": marker,
-            "reason": (
-                "拒答题：无数字编造；"
-                + ("已明说无资料" if marker else "但未明说『无资料』")
-            ),
-            "judge": "refusal_check",
-            "needs_review": not marker or bool(overreach),
-            "context_chunks": len(context),
-            "scope_violations": overreach,
-        }
-
-    # 2) LLM：语义忠实度（非数字的编造/错误归因/过度断言），显式携带检索上下文
-    metric = GEval(
-        name="RAG Semantic Faithfulness",
-        criteria=(
-            "判断「实际输出」是否忠实于「检索上下文」。凡实际输出中出现检索上下文"
-            "中【没有】的具体事实、观点、机构声明、结论，一律判为编造（不忠实）。"
-            "允许用自己的话复述，但不允许新增上下文之外的信息。"
-        ),
-        evaluation_steps=[
-            "逐条提取「实际输出」中的事实性陈述",
-            "与「检索上下文」逐条核对",
-            "若存在任何上下文不支持的陈述，判为不忠实（低分）",
-            "全部陈述均有上下文支撑，判为忠实（高分）",
-            "输出 0 到 1 分数",
-        ],
-        evaluation_params=[
-            SingleTurnParams.INPUT,
-            SingleTurnParams.ACTUAL_OUTPUT,
-            SingleTurnParams.RETRIEVAL_CONTEXT,
-        ],
-        model=judge_model,
-        threshold=_THRESHOLD,
-    )
-    tc = LLMTestCase(
-        input=case["query"],
-        actual_output=bundle.final_message,
-        retrieval_context=context,
-    )
-    metric.measure(tc)
-
-    # 数字编造一票否决；否则取语义忠实度分数
-    if not no_fab:
+    claims = _decompose_claims(answer)
+    if not claims:
         return {
             "score": 0.0,
             "passed": False,
-            "reason": f"编造数字：{fmt_numbers(fabricated[:10])}（所有已用来源里都不存在）",
-            "judge": "deterministic_numeric",
-            "needs_review": False,
+            "reason": "裁判未能从回答中拆出原子陈述",
+            "judge": "ragas",
+            "needs_review": True,
             "context_chunks": len(context),
             "scope_violations": overreach,
         }
-    reason = metric.reason
+
+    verdicts = _verify_claims(claims, context)
+    total = len(verdicts) or len(claims)
+    supported = sum(1 for v in verdicts if v.get("supported") is True)
+    score = supported / total if total else 0.0
+
+    unsupported_reasons = "; ".join(
+        v.get("reason", "") for v in verdicts if v.get("supported") is not True
+    )[:300]
+
+    marker = has_refusal_marker(answer)
+    is_refusal = case.get("expect") == "refusal"
+
+    reason = f"忠实度 {supported}/{total}（claims={len(claims)}, verdicts={len(verdicts)}）"
+    if unsupported_reasons:
+        reason += f"；无依据陈述：{unsupported_reasons}"
     if overreach:
-        reason += f"；⚠️ 越界使用了数据源：{overreach}（题目 env_tags={case.get('env_tags')}）"
+        reason += f"；⚠️ 越界使用了数据源：{overreach}（env_tags={case.get('env_tags')}）"
+    if is_refusal and not marker:
+        reason += "；拒答题未明说『无资料』"
+
     return {
-        "score": metric.score,
-        "passed": metric.success,
+        "score": score,
+        "passed": score >= _THRESHOLD,
         "reason": reason,
-        "judge": "numeric_ok + geval_semantic",
-        "needs_review": bool(overreach),
+        "judge": "ragas_faithfulness",
+        "needs_review": bool(overreach) or (is_refusal and not marker),
         "context_chunks": len(context),
         "scope_violations": overreach,
+        "claims": len(claims),
+        "supported_claims": supported,
     }
 
 
@@ -266,37 +308,41 @@ def judge_rag(case: dict, bundle: RunBundle) -> dict[str, Any]:
 
 
 def judge_web(case: dict, bundle: RunBundle) -> dict[str, Any]:
+    """
+    网络题覆盖度：LLM 对每条 checklist 输出「covered + 一句依据」，
+    分数由代码算 = 覆盖条数 / 总条数（不再让 LLM 从整段话里抽分，避免判词与分数打架）。
+    """
     deliverable, source = get_deliverable(bundle)
     checklist: list[str] = case.get("rubric_checklist") or ["回答切题、有实质内容"]
 
-    items = "\n".join(f"{i + 1}. {item}" for i, item in enumerate(checklist))
-    metric = GEval(
-        name="Web Coverage Checklist",
-        criteria=(
-            "「实际输出」是对用户调研问题的回答。逐条核对覆盖清单，"
-            "每条只判 覆盖(1) 或 未覆盖(0)：回答中必须有针对该要点的实质性内容"
-            "（具体数据/事实/分析），泛泛提及不算覆盖。"
-        ),
-        evaluation_steps=[
-            f"覆盖清单：\n{items}",
-            "逐条判定回答是否覆盖该要点（实质性内容才算）",
-            "分数 = 覆盖条数 / 总条数，输出 0 到 1",
-            "reason 中列出未覆盖的条目编号与内容",
-        ],
-        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
-        model=judge_model,
-        threshold=_THRESHOLD,
+    prompt = (
+        f"用户调研问题：{case['query']}\n\n"
+        f"回答/报告内容：\n{deliverable[:20000]}\n\n"
+        "覆盖清单（逐条判断）：\n"
+        f"{json.dumps(checklist, ensure_ascii=False)}\n\n"
+        "逐条判断「回答里有没有针对该要点的实质性内容」（有具体数据/事实/分析才算，"
+        "泛泛而谈、只提一句不算覆盖）。\n"
+        "只输出 JSON 数组，每项为 "
+        '{"item":"...","covered":true 或 false,"reason":"一句话依据"}。'
     )
-    tc = LLMTestCase(input=case["query"], actual_output=deliverable)
-    metric.measure(tc)
+    items = _parse_json_array(_call_judge(prompt))
+    covered_items = [it for it in items if isinstance(it, dict) and it.get("covered") is True]
+    score = len(covered_items) / len(checklist) if checklist else 0.0
+
+    uncovered = [it.get("item", "?") for it in items if it.get("covered") is not True]
+    reason = f"覆盖 {len(covered_items)}/{len(checklist)}"
+    if uncovered:
+        reason += f"；未覆盖：{uncovered}"
+
     return {
-        "score": metric.score,
-        "passed": metric.success,
-        "reason": metric.reason,
-        "judge": "geval_checklist",
+        "score": round(score, 3),
+        "passed": score >= _THRESHOLD,
+        "reason": reason,
+        "judge": "llm_checklist",
         "needs_review": False,
         "deliverable_source": source,
         "checklist_size": len(checklist),
+        "covered": len(covered_items),
     }
 
 
