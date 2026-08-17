@@ -251,15 +251,16 @@ def _print(results: list[dict], summary: dict[str, Any], run_id: str) -> None:
     print(f"L4 通过 {summary['l4']['passed_cases']}/{summary['l4']['total_cases']} 用例"
           f"（平均分 {summary['mean_l4_score']}）")
     stab = summary["l4_stability"]
-    print(f"L4 稳定（pass^k 全过）{stab['stable_cases']}/{stab['total_cases']} 用例")
+    k = results[0].get("n", "k") if results else "k"
+    print(f"L4 pass^k（k={k}，{k} 次全部通过）{stab['stable_cases']}/{stab['total_cases']} 用例")
     print(f"infra 失败 {summary['infra_runs']} 次")
     if summary["needs_review_cases"]:
         print(f"需人工复核：{summary['needs_review_cases']}")
     if summary["refusal_missing_cases"]:
         print(f"拒答题未明说『无资料』：{summary['refusal_missing_cases']}")
     if summary["unstable_cases"]:
-        print(f"不稳定（非全过）：{summary['unstable_cases']}")
-    print(f"\n{'':<2} {'case':<28} {'cat':<8} {'L2':<5} {'L3':<5} {'L4':<5} {'稳':<3} {'mean':<6} {'min/max':<12} {'Δ'}")
+        print(f"pass^k 未过（非全过）：{summary['unstable_cases']}")
+    print(f"\n{'':<2} {'case':<28} {'cat':<8} {'L2':<5} {'L3':<5} {'L4':<5} {'pass^k':<6} {'mean':<6} {'min/max':<12} {'Δ'}")
     for r in results:
         delta = r.get("l4_delta")
         delta_s = "" if delta is None else f"{delta:+.2f}"
