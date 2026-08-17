@@ -144,6 +144,16 @@ async def _evaluate_case(case: dict, run_id: str, n: int) -> dict[str, Any]:
         vals = [r[layer]["passed"] for r in rows]
         return sum(1 for v in vals if v) / len(vals)
 
+    def _stable(layer: str) -> tuple[bool, int]:
+        """pass^k（稳定率）：有效采样（非 infra）全部通过才算稳。
+
+        infra（系统故障）不计入「不稳定」，否则网络抖动会污染稳定性结论；
+        全部 infra 时判为不稳定并留给 needs_review。
+        """
+        valid = [r[layer]["passed"] for r in rows if not r["error"]]
+        return (len(valid) > 0 and all(valid)), len(valid)
+
+    l4_stable, l4_valid_runs = _stable("l4")
     scores = [r["l4"]["score"] for r in rows if r["l4"]["score"] is not None]
     infra = [r for r in rows if r["error"]]
     return {
@@ -156,6 +166,8 @@ async def _evaluate_case(case: dict, run_id: str, n: int) -> dict[str, Any]:
         "l4_mean": round(sum(scores) / len(scores), 3) if scores else None,
         "l4_min": min(scores) if scores else None,
         "l4_max": max(scores) if scores else None,
+        "l4_stable": l4_stable,
+        "l4_valid_runs": l4_valid_runs,
         "infra_runs": len(infra),
         "needs_review": any(r["l4"].get("needs_review") for r in rows),
         "refusal_missing": any(not r["refusal_marker"] for r in rows if not r["error"]),
@@ -178,6 +190,7 @@ def _summarize(results: list[dict]) -> dict[str, Any]:
             "mean_pass_rate": round(sum(rates) / len(rates), 3) if rates else None,
         }
 
+    stable_cases = sum(1 for r in results if r.get("l4_stable"))
     return {
         "l2": layer_summary("l2_pass_rate"),
         "l3": layer_summary("l3_pass_rate"),
@@ -186,6 +199,12 @@ def _summarize(results: list[dict]) -> dict[str, Any]:
             sum(r["l4_mean"] for r in results if r["l4_mean"] is not None)
             / max(1, sum(1 for r in results if r["l4_mean"] is not None)), 3
         ),
+        "l4_stability": {
+            "stable_cases": stable_cases,
+            "total_cases": len(results),
+            "rate": round(stable_cases / len(results), 3) if results else None,
+        },
+        "unstable_cases": [r["id"] for r in results if not r.get("l4_stable")],
         "infra_runs": sum(r["infra_runs"] for r in results),
         "needs_review_cases": [r["id"] for r in results if r["needs_review"]],
         "refusal_missing_cases": [r["id"] for r in results if r["refusal_missing"]],
@@ -231,12 +250,16 @@ def _print(results: list[dict], summary: dict[str, Any], run_id: str) -> None:
     print(f"L3 通过 {summary['l3']['passed_cases']}/{summary['l3']['total_cases']} 用例")
     print(f"L4 通过 {summary['l4']['passed_cases']}/{summary['l4']['total_cases']} 用例"
           f"（平均分 {summary['mean_l4_score']}）")
+    stab = summary["l4_stability"]
+    print(f"L4 稳定（pass^k 全过）{stab['stable_cases']}/{stab['total_cases']} 用例")
     print(f"infra 失败 {summary['infra_runs']} 次")
     if summary["needs_review_cases"]:
         print(f"需人工复核：{summary['needs_review_cases']}")
     if summary["refusal_missing_cases"]:
         print(f"拒答题未明说『无资料』：{summary['refusal_missing_cases']}")
-    print(f"\n{'':<2} {'case':<28} {'cat':<8} {'L2':<5} {'L3':<5} {'L4':<5} {'mean':<6} {'min/max':<12} {'Δ'}")
+    if summary["unstable_cases"]:
+        print(f"不稳定（非全过）：{summary['unstable_cases']}")
+    print(f"\n{'':<2} {'case':<28} {'cat':<8} {'L2':<5} {'L3':<5} {'L4':<5} {'稳':<3} {'mean':<6} {'min/max':<12} {'Δ'}")
     for r in results:
         delta = r.get("l4_delta")
         delta_s = "" if delta is None else f"{delta:+.2f}"
@@ -244,12 +267,13 @@ def _print(results: list[dict], summary: dict[str, Any], run_id: str) -> None:
         p2 = f"{r['l2_pass_rate']:.0%}"
         p3 = f"{r['l3_pass_rate']:.0%}"
         p4 = f"{r['l4_pass_rate']:.0%}"
+        stable_s = "✅" if r.get("l4_stable") else "❌"
         mean_s = "—" if r["l4_mean"] is None else f"{r['l4_mean']}"
         mn = "—" if r["l4_min"] is None else f"{r['l4_min']}"
         mx = "—" if r["l4_max"] is None else f"{r['l4_max']}"
         print(
             f"{mark} {r['id']:<27} {r['category']:<8} "
-            f"{p2:<5} {p3:<5} {p4:<5} "
+            f"{p2:<5} {p3:<5} {p4:<5} {stable_s:<3} "
             f"{mean_s:<6} {mn}/{mx:<10} {delta_s}"
         )
 
